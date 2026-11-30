@@ -81,7 +81,7 @@ CREATE INDEX ix_leads_next_follow_up ON leads(next_follow_up_date);
 CREATE TABLE conversations (
     id                  INTEGER PRIMARY KEY,
     lead_id             INTEGER REFERENCES leads(id) ON DELETE SET NULL,
-    channel             TEXT    NOT NULL DEFAULT 'simulator' CHECK (channel IN ('simulator', 'whatsapp')),
+    channel             TEXT    NOT NULL DEFAULT 'simulator' CHECK (channel IN ('simulator', 'telegram')),
     session_identifier  TEXT    NOT NULL UNIQUE,
     sender_phone        TEXT,
     analysis_json       TEXT    CHECK (analysis_json IS NULL OR json_valid(analysis_json)),
@@ -245,11 +245,14 @@ SELECT id, NULL, status, created_at FROM leads;
 ALTER TABLE follow_ups ADD COLUMN completed_at TEXT;
 """
 
+
+
+
 # (version, DDL script, optional Python step run in the same transaction)
 MIGRATIONS = [
     (1, _V1, _seed_services),
     (2, _V2, None),
-    (3, _V3, None),
+    (3, _V3, None)
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Migrations that rebuild a referenced table must run with foreign keys off,

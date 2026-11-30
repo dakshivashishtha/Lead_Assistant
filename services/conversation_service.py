@@ -64,6 +64,7 @@ def _reply(conn, conversation_id: int, profile: LeadAnalysis | None, settings: S
     return reply
 
 
+
 def process_turn(
     conn: sqlite3.Connection,
     conversation_id: int,
@@ -100,6 +101,21 @@ def process_turn(
 
     if not generate:
         return TurnResult(outcome=outcome)
+        
+    log.info(
+        "DEBUG requested_features: %s",
+        outcome.profile.entities.requested_features.values
+    )
+
+    log.info(
+        "DEBUG requirement: %s",
+        outcome.profile.entities.requirement_description.value
+    )
+
+    log.info(
+        "DEBUG interested_service: %s",
+        outcome.profile.entities.interested_service.value
+    )
     try:
         reply = _reply(conn, conversation_id, outcome.profile, settings, business, client)
     except (NLPError, ValueError, sqlite3.Error) as exc:

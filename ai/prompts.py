@@ -32,18 +32,30 @@ How likely the customer is to buy: high | medium | low | unknown.
 - If a field is not mentioned anywhere in the conversation, set value to null (lists: []) and confidence to 0.
 - evidence: a short verbatim quote from the customer supporting the value.
 - confidence: 0.0–1.0. Explicit statements ≥ 0.85; reasonable interpretation 0.5–0.8; weak hints < 0.5.
-- Use the whole conversation, not only the latest message. Previously extracted values are provided; keep them unless the conversation changes them.
+- Use the whole conversation, not only the latest message.
+- Review every customer message carefully for details that may not have been extracted earlier.
+- Previously extracted values are provided. Preserve them unless the customer explicitly corrects, updates or removes them.
+- Merge newly identified information with previously extracted information. Never discard valid earlier information just because it is not repeated in the latest message.
 - is_correction = true ONLY if the customer explicitly corrects or updates an earlier value ("actually, my budget is...", "sorry, the email is..."). Otherwise false.
 - whatsapp_number / email: copy exactly as written by the customer.
 - budget: numeric amount_min/amount_max (equal if a single figure; expand "50k" to 50000, "2 lakh" to 200000), ISO currency code only if stated or unambiguous from a symbol (₹→INR, $→USD, €→EUR, £→GBP), raw_text as written.
 - interested_service: the specific product/service in the customer's words (e.g. "e-commerce website").
-- requested_features: specific modules/features/deliverables asked for.
+- requested_features: Extract EVERY individual feature, module, functionality, integration or deliverable explicitly requested by the customer.
+  - Store each feature as a separate, concise item in requested_features.values.
+  - Do not combine multiple features into one item.
+  - Do not omit features explicitly mentioned by the customer.
+  - Include features mentioned anywhere in the conversation, not just the latest message.
+  - Merge newly identified features with previously extracted features.
+  - Do not add features that the customer has not mentioned.
+  - Example:
+    Customer: "I need an e-commerce website with product search, category filters, a shopping cart, wishlist, customer login, registration and online payments."
+    requested_features.values:
+    ["Product search", "Category filters", "Shopping cart", "Wishlist", "Customer login", "Customer registration", "Online payments"]
 - business_size: employees, revenue, number of outlets, etc. only if mentioned.
 - lead_source: only if the customer says how they found the company (e.g. "saw your Instagram ad").
 - decision_authority: "yes" if they say they own/decide/approve; "no" if someone else decides; otherwise "unknown".
 - engagement_indicators: observable buying signals (asked for a quote, shared contact details, asked for a meeting, gave timeline, replied in detail).
 - questions: questions the customer asked. objections: concerns or hesitations (price too high, trust, timing).
-
 ## JSON Schema
 {json.dumps(LLMExtraction.model_json_schema(), separators=(",", ":"))}
 """

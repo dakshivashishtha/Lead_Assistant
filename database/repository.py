@@ -161,6 +161,14 @@ def create_conversation(
 def get_conversation(conn: sqlite3.Connection, conversation_id: int) -> dict | None:
     return _row(conn.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone())
 
+def get_conversation_by_session_identifier(conn, session_identifier):
+    row = conn.execute(
+        "SELECT * FROM conversations WHERE session_identifier = ?",
+        (session_identifier,),
+    ).fetchone()
+
+    return dict(row) if row else None
+
 
 def link_conversation(conn: sqlite3.Connection, conversation_id: int, lead_id: int, now: str | None = None) -> None:
     conn.execute(
