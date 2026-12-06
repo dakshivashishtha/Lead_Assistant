@@ -1,8 +1,7 @@
-
 import os
-import time
 import logging
 import requests
+from flask import Flask, request, jsonify
 
 from core.config import get_settings
 from database.connection import open_connection
@@ -32,12 +31,14 @@ if not BOT_TOKEN:
 
 BASE_URL = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
+app = Flask(__name__)
+
 
 # -------------------------------
 # Telegram API helper
 # -------------------------------
 
-def telegram_request(method, payload=None, timeout=40):
+def telegram_request(method, payload=None, timeout=15):
     response = requests.post(
         f"{BASE_URL}/{method}",
         json=payload or {},
@@ -76,7 +77,6 @@ def send_message(chat_id, text):
 # -------------------------------
 
 def handle_message(message):
-
     chat_id = message["chat"]["id"]
     message_text = message.get("text", "").strip()
 
@@ -128,13 +128,11 @@ def handle_message(message):
         # Send generated AI reply
         if result.reply:
             send_message(chat_id, result.reply.text)
-
         else:
             logger.error(
                 "AI processing failed: %s",
                 result.error,
             )
-
             send_message(
                 chat_id,
                 "Sorry, something went wrong. Please try again."
@@ -170,67 +168,43 @@ def handle_start(chat_id):
 
 
 # -------------------------------
-# Main polling loop
+# Webhook & Health Routes
 # -------------------------------
 
-def main():
+@app.route("/webhook", methods=["POST"])
+def telegram_webhook():
+    update = request.get_json(silent=True) or {}
+    message = update.get("message")
 
-    logger.info("Starting Telegram Lead Assistant...")
+    if message:
+        chat_id = message["chat"]["id"]
+        message_text = message.get("text", "").strip()
 
-    # Remove any previously configured webhook
-    telegram_request(
-        "deleteWebhook",
-        {"drop_pending_updates": False},
-    )
-
-    offset = None
-
-    while True:
-
-        try:
-            updates = telegram_request(
-                "getUpdates",
-                {
-                    "offset": offset,
-                    "timeout": 30,
-                    "allowed_updates": ["message"],
-                },
-                timeout=40,
+        if message_text == "/start":
+            handle_start(chat_id)
+        elif message_text.startswith("/"):
+            send_message(
+                chat_id,
+                "I currently support text conversations. "
+                "Please send me your business requirements."
             )
+        else:
+            handle_message(message)
 
-            for update in updates:
+    return jsonify({"ok": True}), 200
 
-                offset = update["update_id"] + 1
 
-                message = update.get("message")
+@app.route("/", methods=["GET"])
+@app.route("/health", methods=["GET"])
+def health():
+    return "Telegram Lead Assistant is running.", 200
 
-                if not message:
-                    continue
 
-                chat_id = message["chat"]["id"]
-                message_text = message.get("text", "").strip()
-
-                if message_text == "/start":
-                    handle_start(chat_id)
-
-                elif message_text.startswith("/"):
-                    send_message(
-                        chat_id,
-                        "I currently support text conversations. "
-                        "Please send me your business requirements."
-                    )
-
-                else:
-                    handle_message(message)
-
-        except requests.RequestException:
-            logger.exception("Telegram connection error")
-            time.sleep(5)
-
-        except Exception:
-            logger.exception("Unexpected bot error")
-            time.sleep(5)
-
+# -------------------------------
+# Entrypoint for Render
+# -------------------------------
 
 if __name__ == "__main__":
-    main()
+    port = int(os.environ.get("PORT", 10000))
+    logger.info("Starting Telegram Lead Assistant webhook on port %s...", port)
+    app.run(host="0.0.0.0", port=port)
