@@ -1,6 +1,7 @@
 import hmac
 import logging
 import os
+import time
 from html import escape
 from urllib.parse import quote_plus
 
@@ -158,20 +159,29 @@ def handle_message(message):
         if conv_row and conv_row.get("lead_id"):
             repo.reset_auto_followup_stage(conn, conv_row["lead_id"])
 
-        # Run existing AI pipeline on the same conversation & lead
-        result = conversation_service.process_turn(
-            conn,
-            conversation_id,
-            settings,
-        )
+        # Run existing AI pipeline (auto-retry up to 2 times on Groq 429 rate limits)
+        result = None
+        for attempt in range(3):
+            result = conversation_service.process_turn(
+                conn,
+                conversation_id,
+                settings,
+            )
+            if result.reply or "429" not in str(result.error or ""):
+                break
+            logger.warning(
+                "Groq 429 rate limit hit (attempt %d/3); retrying in 15s...",
+                attempt + 1,
+            )
+            time.sleep(15)
 
         # Send generated AI reply
-        if result.reply:
+        if result and result.reply:
             send_message(chat_id, result.reply.text)
         else:
             logger.error(
                 "AI processing failed: %s",
-                result.error,
+                result.error if result else "Unknown error",
             )
             send_message(
                 chat_id,
