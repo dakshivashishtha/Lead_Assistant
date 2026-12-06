@@ -1,15 +1,21 @@
-import os
+import hmac
 import logging
+import os
+from html import escape
+from urllib.parse import quote_plus
+
 import requests
 import uvicorn
-from fastapi import FastAPI, Request
 from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from core.config import get_settings
-from database.connection import open_connection
 from database import repository as repo
-from services import lead_service, conversation_service
-from services.followup_service import run_automated_followups
+from database.connection import open_connection
+from services import admin_service, conversation_service, lead_service
+from services.admin_service import STAGE_LABELS, STAGES
+from services.followup_service import run_automated_followups, send_manual_followup
 
 
 # -------------------------------
@@ -206,6 +212,265 @@ async def telegram_webhook(request: Request):
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "Telegram Lead Assistant"}
+
+
+# -------------------------------
+# Built-in Web CRM (/crm)
+# -------------------------------
+
+def _check_crm_auth(request: Request) -> bool:
+    expected = os.getenv("CRM_PASSWORD", "")
+    if not expected:
+        return True
+    token = request.cookies.get("crm_auth", "")
+    return hmac.compare_digest(token, expected)
+
+
+def _page_shell(title: str, body: str) -> HTMLResponse:
+    html = f"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{escape(title)}</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }}
+    .wrap {{ max-width: 1100px; margin: 0 auto; }}
+    .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 18px; margin-bottom: 18px; }}
+    h1, h2, h3 {{ margin-top: 0; color: #f8fafc; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
+    th, td {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid #334155; }}
+    th {{ color: #94a3b8; font-weight: 600; }}
+    a {{ color: #38bdf8; text-decoration: none; }}
+    input, select, textarea {{ width: 100%; box-sizing: border-box; background: #0f172a; color: #f8fafc;
+      border: 1px solid #475569; border-radius: 6px; padding: 8px 10px; margin: 6px 0 12px; font-family: inherit; }}
+    button {{ background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 9px 16px;
+      font-weight: 600; cursor: pointer; }}
+    button:hover {{ background: #1d4ed8; }}
+    .badge {{ padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #334155; }}
+    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }}
+    .msg-user {{ background: #0f172a; padding: 10px 12px; border-radius: 8px; margin: 8px 0; border-left: 3px solid #38bdf8; }}
+    .msg-bot {{ background: #172554; padding: 10px 12px; border-radius: 8px; margin: 8px 0; border-left: 3px solid #22c55e; }}
+    .flash {{ background: #064e3b; border: 1px solid #10b981; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; }}
+  </style>
+</head>
+<body><div class="wrap">{body}</div></body>
+</html>"""
+    return HTMLResponse(html)
+
+
+@app.get("/crm", response_class=HTMLResponse)
+def crm_home(request: Request, msg: str = ""):
+    if not _check_crm_auth(request):
+        return _page_shell(
+            "Team CRM Login",
+            """<div class="card" style="max-width:400px;margin:60px auto;">
+              <h2>Lead_Assistant Team CRM</h2>
+              <form method="post" action="/crm/login">
+                <label>Team Password</label>
+                <input type="password" name="password" required autofocus>
+                <button type="submit">Login</button>
+              </form>
+            </div>""",
+        )
+
+    conn = open_connection()
+    try:
+        leads = repo.list_leads(conn, limit=200)
+    finally:
+        conn.close()
+
+    flash = f'<div class="flash">{escape(msg)}</div>' if msg else ""
+    rows = ""
+    for l in leads:
+        name = escape(l["customer_name"] or "Unknown")
+        service = escape(l["service_intent"] or "—")
+        cat = escape(l["category"] or "—")
+        score = f"{l['score']}/100" if l["score"] is not None else "—"
+        status = escape(STAGE_LABELS.get(l["status"], l["status"]))
+        auto_stage = l.get("auto_followup_stage", 0)
+        manual_cnt = l.get("manual_followup_count", 0)
+        last_dt = escape((l["last_contact_date"] or "")[:16].replace("T", " "))
+        rows += f"""<tr>
+          <td><a href="/crm/lead/{l['id']}">#{l['id']}</a></td>
+          <td><a href="/crm/lead/{l['id']}">{name}</a></td>
+          <td>{service}</td>
+          <td><span class="badge">{cat} · {score}</span></td>
+          <td>{status}</td>
+          <td>Auto: {auto_stage}/2 · Manual: {manual_cnt}</td>
+          <td>{last_dt}</td>
+        </tr>"""
+
+    if not rows:
+        rows = '<tr><td colspan="7">No leads yet. Send a message to your Telegram bot to create one.</td></tr>'
+
+    body = f"""
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+      <h1>Lead_Assistant Team CRM ({len(leads)})</h1>
+      <a href="/crm/logout">Logout</a>
+    </div>
+    {flash}
+    <div class="card">
+      <table>
+        <thead>
+          <tr><th>ID</th><th>Lead</th><th>Service</th><th>Score</th><th>Status</th><th>Follow-ups</th><th>Last Contact (UTC)</th></tr>
+        </thead>
+        <tbody>{rows}</tbody>
+      </table>
+    </div>"""
+    return _page_shell("Lead_Assistant CRM", body)
+
+
+@app.post("/crm/login")
+def crm_login(password: str = Form(...)):
+    expected = os.getenv("CRM_PASSWORD", "")
+    if expected and not hmac.compare_digest(password, expected):
+        return _page_shell(
+            "Login Failed",
+            '<div class="card" style="max-width:400px;margin:60px auto;"><p>Incorrect password.</p><a href="/crm">Try again</a></div>',
+        )
+    resp = RedirectResponse(url="/crm", status_code=303)
+    resp.set_cookie("crm_auth", expected, httponly=True, samesite="lax", secure=True)
+    return resp
+
+
+@app.get("/crm/logout")
+def crm_logout():
+    resp = RedirectResponse(url="/crm", status_code=303)
+    resp.delete_cookie("crm_auth")
+    return resp
+
+
+@app.get("/crm/lead/{lead_id}", response_class=HTMLResponse)
+def crm_lead_detail(request: Request, lead_id: int, msg: str = ""):
+    if not _check_crm_auth(request):
+        return RedirectResponse(url="/crm", status_code=303)
+
+    conn = open_connection()
+    try:
+        detail = admin_service.lead_detail(conn, lead_id)
+    finally:
+        conn.close()
+
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    lead = detail["lead"]
+    flash = f'<div class="flash">{escape(msg)}</div>' if msg else ""
+    status_opts = "".join(
+        f'<option value="{s}" {"selected" if s == lead["status"] else ""}>{escape(STAGE_LABELS[s])}</option>'
+        for s in STAGES
+    )
+
+    conv_html = ""
+    for conv in detail["conversations"]:
+        for m in conv["messages"]:
+            css = "msg-user" if m["sender_role"] == "customer" else "msg-bot"
+            who = "Customer" if m["sender_role"] == "customer" else m["sender_role"].title()
+            ts = escape((m["sent_at"] or "")[:16].replace("T", " "))
+            conv_html += f'<div class="{css}"><strong>{who}</strong> <small>({ts})</small><br>{escape(m["message_text"])}</div>'
+    if not conv_html:
+        conv_html = "<p>No messages yet.</p>"
+
+    act_html = "".join(
+        f"<li><strong>{escape(a['activity_type'])}</strong>: {escape(a['description'])} <small>({escape((a['created_at'] or '')[:16])})</small></li>"
+        for a in detail["activities"]
+    ) or "<li>No activity logged yet.</li>"
+
+    body = f"""
+    <p><a href="/crm">&larr; Back to all leads</a></p>
+    {flash}
+    <div class="card">
+      <h2>#{lead['id']} · {escape(lead['customer_name'] or 'Unknown Customer')}</h2>
+      <p>
+        <strong>Service:</strong> {escape(lead['service_intent'] or '—')} &nbsp;|&nbsp;
+        <strong>Score:</strong> {lead['score'] if lead['score'] is not None else '—'}/100 ({escape(lead['category'] or '—')}) &nbsp;|&nbsp;
+        <strong>Status:</strong> {escape(STAGE_LABELS.get(lead['status'], lead['status']))} &nbsp;|&nbsp;
+        <strong>Auto Follow-up Stage:</strong> {lead.get('auto_followup_stage', 0)}/2 &nbsp;|&nbsp;
+        <strong>Manual Follow-ups:</strong> {lead.get('manual_followup_count', 0)}
+      </p>
+      <p>
+        <strong>Phone:</strong> {escape(lead['phone'] or '—')} &nbsp;|&nbsp;
+        <strong>Email:</strong> {escape(lead['email'] or '—')} &nbsp;|&nbsp;
+        <strong>Company:</strong> {escape(lead['company'] or '—')} &nbsp;|&nbsp;
+        <strong>Budget:</strong> {escape(lead['budget_text'] or '—')} &nbsp;|&nbsp;
+        <strong>Timeline:</strong> {escape(lead['timeline'] or '—')}
+      </p>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Send Manual Telegram Follow-Up</h3>
+        <form method="post" action="/crm/lead/{lead_id}/followup">
+          <label>Sent By</label>
+          <input type="text" name="sender_name" value="{escape(lead['assigned_salesperson'] or 'Team')}" required>
+          <label>Message to Customer on Telegram</label>
+          <textarea name="message" rows="4" placeholder="Hi! Checking in on your inquiry..." required></textarea>
+          <button type="submit">Send on Telegram</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>Update Lead Status &amp; Salesperson</h3>
+        <form method="post" action="/crm/lead/{lead_id}/update">
+          <label>Stage</label>
+          <select name="status">{status_opts}</select>
+          <label>Assigned Salesperson</label>
+          <input type="text" name="salesperson" value="{escape(lead['assigned_salesperson'] or '')}" placeholder="e.g. Dakshi">
+          <label>Note (optional)</label>
+          <input type="text" name="note" placeholder="Status update note">
+          <button type="submit">Save Changes</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Conversation History</h3>
+      {conv_html}
+    </div>
+
+    <div class="card">
+      <h3>Activity &amp; Follow-Up Log</h3>
+      <ul>{act_html}</ul>
+    </div>"""
+    return _page_shell(f"Lead #{lead_id}", body)
+
+
+@app.post("/crm/lead/{lead_id}/followup")
+def crm_send_followup(request: Request, lead_id: int, sender_name: str = Form("Team"), message: str = Form(...)):
+    if not _check_crm_auth(request):
+        return RedirectResponse(url="/crm", status_code=303)
+
+    conn = open_connection()
+    try:
+        send_manual_followup(conn, lead_id, message.strip(), sender_name.strip() or "Team")
+    except Exception as exc:
+        return RedirectResponse(url=f"/crm/lead/{lead_id}?msg={quote_plus(f'Error: {exc}')}", status_code=303)
+    finally:
+        conn.close()
+
+    return RedirectResponse(url=f"/crm/lead/{lead_id}?msg={quote_plus('Manual follow-up sent on Telegram')}", status_code=303)
+
+
+@app.post("/crm/lead/{lead_id}/update")
+def crm_update_lead(
+    request: Request,
+    lead_id: int,
+    status: str = Form(...),
+    salesperson: str = Form(""),
+    note: str = Form(""),
+):
+    if not _check_crm_auth(request):
+        return RedirectResponse(url="/crm", status_code=303)
+
+    conn = open_connection()
+    try:
+        admin_service.change_status(conn, lead_id, status, note.strip() or None)
+        admin_service.assign_salesperson(conn, lead_id, salesperson.strip())
+    finally:
+        conn.close()
+
+    return RedirectResponse(url=f"/crm/lead/{lead_id}?msg={quote_plus('Lead updated')}", status_code=303)
 
 
 # -------------------------------
