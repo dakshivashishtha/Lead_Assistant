@@ -82,6 +82,32 @@ def send_message(chat_id, text):
 
 
 # -------------------------------
+# Helper: keep existing conversation active
+# -------------------------------
+
+def _ensure_conversation_open(conn, conversation_id: int) -> None:
+    """Reopen a completed/closed conversation so the same chat continues on the same lead."""
+    cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(conversations)").fetchall()
+    }
+    updates = []
+    if "status" in cols:
+        updates.append("status = 'active'")
+    if "closed_at" in cols:
+        updates.append("closed_at = NULL")
+    if "ended_at" in cols:
+        updates.append("ended_at = NULL")
+    if "is_closed" in cols:
+        updates.append("is_closed = 0")
+    if updates:
+        conn.execute(
+            f"UPDATE conversations SET {', '.join(updates)} WHERE id = ?",
+            (conversation_id,),
+        )
+
+
+# -------------------------------
 # Process customer message
 # -------------------------------
 
@@ -103,13 +129,12 @@ def handle_message(message):
     try:
         conn = open_connection()
 
-        # Find existing Telegram conversation
+        # Always reuse the existing conversation for this Telegram chat_id
         conversation = repo.get_conversation_by_session_identifier(
             conn,
             session_identifier,
         )
 
-        # Create conversation for a new customer
         if conversation is None:
             conversation_id = lead_service.start_conversation(
                 conn,
@@ -119,6 +144,7 @@ def handle_message(message):
             )
         else:
             conversation_id = conversation["id"]
+            _ensure_conversation_open(conn, conversation_id)
 
         # Save incoming customer message
         lead_service.record_customer_message(
@@ -132,7 +158,7 @@ def handle_message(message):
         if conv_row and conv_row.get("lead_id"):
             repo.reset_auto_followup_stage(conn, conv_row["lead_id"])
 
-        # Run existing AI pipeline
+        # Run existing AI pipeline on the same conversation & lead
         result = conversation_service.process_turn(
             conn,
             conversation_id,
