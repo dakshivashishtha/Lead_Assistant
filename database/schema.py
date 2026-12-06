@@ -66,6 +66,9 @@ CREATE TABLE leads (
     last_contact_date     TEXT    NOT NULL,
     next_follow_up_date   TEXT,
     conversion_status     TEXT    NOT NULL DEFAULT 'open' CHECK (conversion_status IN ('open', 'won', 'lost')),
+    auto_followup_stage   INTEGER NOT NULL DEFAULT 0,
+    last_auto_followup_at TEXT,
+    manual_followup_count INTEGER NOT NULL DEFAULT 0,
     profile_json          TEXT    CHECK (profile_json IS NULL OR json_valid(profile_json)),
     created_at            TEXT    NOT NULL,
     updated_at            TEXT    NOT NULL
@@ -163,7 +166,8 @@ _LEAD_COPY_COLUMNS = (
     "business_size, requirement, requested_modules, service_interest, service_id, budget_min, budget_max, "
     "budget_text, currency, timeline, service_intent, purchase_intent, decision_authority, lead_source, score, "
     "category, assigned_salesperson, first_contact_date, last_contact_date, next_follow_up_date, "
-    "conversion_status, profile_json, created_at, updated_at"
+    "conversion_status, auto_followup_stage, last_auto_followup_at, manual_followup_count, "
+    "profile_json, created_at, updated_at"
 )
 
 # v3: sales lifecycle New -> Contacted -> Qualified -> Proposal -> Negotiation -> Converted/Lost.
@@ -204,6 +208,9 @@ CREATE TABLE leads_v3 (
     last_contact_date     TEXT    NOT NULL,
     next_follow_up_date   TEXT,
     conversion_status     TEXT    NOT NULL DEFAULT 'open' CHECK (conversion_status IN ('open', 'won', 'lost')),
+    auto_followup_stage   INTEGER NOT NULL DEFAULT 0,
+    last_auto_followup_at TEXT,
+    manual_followup_count INTEGER NOT NULL DEFAULT 0,
     profile_json          TEXT    CHECK (profile_json IS NULL OR json_valid(profile_json)),
     status_changed_at     TEXT,
     closed_at             TEXT,
@@ -246,13 +253,11 @@ ALTER TABLE follow_ups ADD COLUMN completed_at TEXT;
 """
 
 
-
-
 # (version, DDL script, optional Python step run in the same transaction)
 MIGRATIONS = [
     (1, _V1, _seed_services),
     (2, _V2, None),
-    (3, _V3, None)
+    (3, _V3, None),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Migrations that rebuild a referenced table must run with foreign keys off,

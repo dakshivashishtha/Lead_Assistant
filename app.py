@@ -3,6 +3,7 @@
 Run with:  streamlit run app.py
 """
 
+import os
 import sqlite3
 
 import streamlit as st
@@ -156,7 +157,6 @@ def chat_page() -> None:
         st.rerun()
 
 
-
 def admin_page() -> None:
     render_admin_page(get_settings())
 
@@ -187,6 +187,19 @@ def main() -> None:
     inject_styles()
     if not check_startup(settings):
         st.stop()
+
+    crm_password = os.getenv("CRM_PASSWORD")
+    if crm_password and not st.session_state.get("crm_authenticated"):
+        st.title("🔐 Lead_Assistant Team CRM")
+        pwd = st.text_input("Enter Team Password", type="password")
+        if st.button("Login", type="primary"):
+            if pwd == crm_password:
+                st.session_state.crm_authenticated = True
+                st.rerun()
+            else:
+                st.error("Incorrect team password.")
+        st.stop()
+
     page = st.navigation(
         [
             st.Page(chat_page, title="Chat simulator", icon="💬", default=True),

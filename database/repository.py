@@ -450,3 +450,79 @@ def list_activities(conn: sqlite3.Connection, lead_id: int, limit: int = 50) -> 
     return _rows(conn.execute(
         "SELECT * FROM activities WHERE lead_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", (lead_id, limit)
     ))
+
+
+# -------------------------------------------------------- telegram follow-ups
+
+def reset_auto_followup_stage(conn: sqlite3.Connection, lead_id: int, now: str | None = None) -> None:
+    """Reset the automated follow-up stage to 0 whenever the customer replies."""
+    conn.execute(
+        "UPDATE leads SET auto_followup_stage = 0, updated_at = ? WHERE id = ?",
+        (now or utc_now(), lead_id),
+    )
+
+
+def get_due_telegram_followups(conn: sqlite3.Connection) -> list[dict]:
+    """Return open Telegram leads due for 24h (stage 0 -> 1) or 72h (stage 1 -> 2) follow-ups."""
+    return _rows(conn.execute(
+        """
+        SELECT l.id AS lead_id,
+               l.customer_name,
+               l.service_intent,
+               l.auto_followup_stage,
+               l.last_contact_date,
+               l.last_auto_followup_at,
+               c.id AS conversation_id,
+               c.session_identifier
+        FROM leads l
+        JOIN conversations c ON c.lead_id = l.id
+        WHERE l.conversion_status = 'open'
+          AND l.status NOT IN ('converted', 'lost')
+          AND c.channel = 'telegram'
+          AND c.session_identifier LIKE 'telegram-%'
+          AND (
+              (l.auto_followup_stage = 0 AND datetime(l.last_contact_date) <= datetime('now', '-24 hours'))
+              OR
+              (l.auto_followup_stage = 1 AND datetime(COALESCE(l.last_auto_followup_at, l.last_contact_date)) <= datetime('now', '-72 hours'))
+          )
+        GROUP BY l.id
+        """
+    ))
+
+
+def mark_auto_followup_sent(conn: sqlite3.Connection, lead_id: int, new_stage: int, now: str | None = None) -> None:
+    now = now or utc_now()
+    conn.execute(
+        """
+        UPDATE leads
+        SET auto_followup_stage = ?, last_auto_followup_at = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (new_stage, now, now, lead_id),
+    )
+
+
+def record_manual_telegram_followup(conn: sqlite3.Connection, lead_id: int, now: str | None = None) -> None:
+    now = now or utc_now()
+    conn.execute(
+        """
+        UPDATE leads
+        SET manual_followup_count = manual_followup_count + 1,
+            last_contact_date = MAX(last_contact_date, ?),
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (now, now, lead_id),
+    )
+
+
+def get_telegram_conversation_for_lead(conn: sqlite3.Connection, lead_id: int) -> dict | None:
+    return _row(conn.execute(
+        """
+        SELECT * FROM conversations
+        WHERE lead_id = ? AND channel = 'telegram' AND session_identifier LIKE 'telegram-%'
+        ORDER BY last_message_at DESC
+        LIMIT 1
+        """,
+        (lead_id,),
+    ).fetchone())

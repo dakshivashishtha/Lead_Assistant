@@ -3,11 +3,13 @@ import logging
 import requests
 import uvicorn
 from fastapi import FastAPI, Request
+from apscheduler.schedulers.background import BackgroundScheduler
 
 from core.config import get_settings
 from database.connection import open_connection
 from database import repository as repo
 from services import lead_service, conversation_service
+from services.followup_service import run_automated_followups
 
 
 # -------------------------------
@@ -119,6 +121,11 @@ def handle_message(message):
             message_text,
         )
 
+        # Reset automated follow-up timer since customer replied
+        conv_row = repo.get_conversation(conn, conversation_id)
+        if conv_row and conv_row.get("lead_id"):
+            repo.reset_auto_followup_stage(conn, conv_row["lead_id"])
+
         # Run existing AI pipeline
         result = conversation_service.process_turn(
             conn,
@@ -199,6 +206,29 @@ async def telegram_webhook(request: Request):
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "Telegram Lead Assistant"}
+
+
+# -------------------------------
+# Automated Follow-Up Scheduler
+# -------------------------------
+
+def scheduled_followup_job():
+    conn = None
+    try:
+        conn = open_connection()
+        sent = run_automated_followups(conn)
+        if sent:
+            logger.info("Sent %d automated Telegram follow-up(s).", sent)
+    except Exception:
+        logger.exception("Error in scheduled follow-up job")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+scheduler = BackgroundScheduler()
+scheduler.add_job(scheduled_followup_job, "interval", minutes=15)
+scheduler.start()
 
 
 # -------------------------------

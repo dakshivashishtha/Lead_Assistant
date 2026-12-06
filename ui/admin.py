@@ -18,6 +18,7 @@ from database.connection import connect
 from services import admin_service
 from services.admin_service import STAGE_LABELS, STAGES
 from services.analytics_service import build_dashboard
+from services.followup_service import send_manual_followup
 from ui import charts
 from ui.sidebar import render_entity_table
 
@@ -209,6 +210,10 @@ def render_lead_detail(settings: Settings, lead_id: int) -> None:
 def _render_manage(settings: Settings, detail: dict) -> None:
     lead = detail["lead"]
     lead_id = lead["id"]
+    has_telegram = any(
+        c.get("channel") == "telegram" and str(c.get("session_identifier", "")).startswith("telegram-")
+        for c in detail["conversations"]
+    )
     left, right = st.columns(2)
 
     with left:
@@ -247,6 +252,37 @@ def _render_manage(settings: Settings, detail: dict) -> None:
                     st.warning("Write a note first.")
 
     with right:
+        with st.form(f"manual_telegram_{lead_id}", clear_on_submit=True):
+            st.markdown("**📨 Send manual Telegram follow-up**")
+            if not has_telegram:
+                st.caption("Available for leads who messaged via Telegram.")
+            manual_msg = st.text_area(
+                "Message to send on Telegram",
+                placeholder="Hi! Following up on your inquiry—let me know if you're free for a quick call.",
+                disabled=not has_telegram,
+            )
+            sender_name = st.text_input(
+                "Sent by",
+                value=lead["assigned_salesperson"] or "Team",
+                disabled=not has_telegram,
+            )
+            if st.form_submit_button("Send on Telegram", type="primary", disabled=not has_telegram):
+                if not manual_msg.strip():
+                    st.warning("Write a message first.")
+                else:
+                    try:
+                        with connect(settings.database_path) as conn:
+                            send_manual_followup(
+                                conn,
+                                lead_id,
+                                manual_msg.strip(),
+                                sender_name.strip() or "Team",
+                            )
+                        _flash("Manual follow-up sent on Telegram.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not send Telegram follow-up: {exc}", icon="⚠️")
+
         with st.form(f"follow_up_{lead_id}", clear_on_submit=True):
             st.markdown("**Schedule follow-up**")
             due = st.date_input("Due date", value=date.today(), min_value=date.today(), format="DD/MM/YYYY")
@@ -309,9 +345,12 @@ def _render_profile(detail: dict) -> None:
             st.caption("No extracted profile stored.")
     with right:
         st.markdown("**Record**")
+        stage_labels = {0: "0 (Waiting 24h)", 1: "1 (24h sent · waiting 72h)", 2: "2 (72h final sent)"}
         rows = [
             ("Phone", lead["phone"]), ("Email", lead["email"]), ("Lead source", lead["lead_source"]),
             ("Conversion", lead["conversion_status"]),
+            ("Auto follow-up", stage_labels.get(lead.get("auto_followup_stage", 0), str(lead.get("auto_followup_stage", 0)))),
+            ("Manual follow-ups", str(lead.get("manual_followup_count", 0))),
             ("First contact", _local(lead["first_contact_date"])),
             ("Last contact", _local(lead["last_contact_date"])),
             ("Status changed", _local(lead["status_changed_at"])), ("Closed", _local(lead["closed_at"])),
