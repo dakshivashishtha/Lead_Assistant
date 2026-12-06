@@ -1,7 +1,8 @@
 import os
 import logging
 import requests
-from flask import Flask, request, jsonify
+import uvicorn
+from fastapi import FastAPI, Request
 
 from core.config import get_settings
 from database.connection import open_connection
@@ -31,7 +32,7 @@ if not BOT_TOKEN:
 
 BASE_URL = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
-app = Flask(__name__)
+app = FastAPI()
 
 
 # -------------------------------
@@ -171,9 +172,9 @@ def handle_start(chat_id):
 # Webhook & Health Routes
 # -------------------------------
 
-@app.route("/webhook", methods=["POST"])
-def telegram_webhook():
-    update = request.get_json(silent=True) or {}
+@app.post("/webhook")
+async def telegram_webhook(request: Request):
+    update = await request.json()
     message = update.get("message")
 
     if message:
@@ -191,13 +192,13 @@ def telegram_webhook():
         else:
             handle_message(message)
 
-    return jsonify({"ok": True}), 200
+    return {"ok": True}
 
 
-@app.route("/", methods=["GET"])
-@app.route("/health", methods=["GET"])
+@app.get("/")
+@app.get("/health")
 def health():
-    return "Telegram Lead Assistant is running.", 200
+    return {"status": "ok", "service": "Telegram Lead Assistant"}
 
 
 # -------------------------------
@@ -207,4 +208,4 @@ def health():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     logger.info("Starting Telegram Lead Assistant webhook on port %s...", port)
-    app.run(host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port)
